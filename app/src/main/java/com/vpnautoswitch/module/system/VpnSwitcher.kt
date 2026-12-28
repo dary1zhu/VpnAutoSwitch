@@ -158,7 +158,7 @@ internal object VpnSwitcher {
      * 先清空再写回一次，让系统重新 bind 一次 VpnService。
      */
     fun reapply(ctx: Context, vpnPackage: String, lockdown: Boolean): Boolean {
-        val cr = ctx.contentResolver
+        if (VeryKuaiController.isVeryKuai(vpnPackage)) return false
         return try {
             clearAlwaysOn(ctx, "reapply")
             // 只需让设置的 ContentObserver 收到一次变化，250ms 是白等
@@ -201,7 +201,7 @@ internal object VpnSwitcher {
             ModuleLog.append(
                 ctx,
                 "takeover adopted an existing tunnel, original always_on=" +
-                    "${Settings.Secure.getString(cr, KEY_ORIGINAL_APP)}"
+                    "${Settings.Secure.getString(cr, KEY_ALWAYS_ON_APP)}"
             )
             true
         } catch (t: Throwable) {
@@ -216,6 +216,10 @@ internal object VpnSwitcher {
      */
     fun enable(ctx: Context, vpnPackage: String, lockdown: Boolean): Boolean {
         if (vpnPackage.isEmpty()) return false
+        if (VeryKuaiController.isVeryKuai(vpnPackage)) {
+            ModuleLog.append(ctx, "enable skipped always_on for $vpnPackage (handled via EXPAND_START)")
+            return false
+        }
         val cr = ctx.contentResolver
         return try {
             if (!isActive(cr)) {
@@ -232,7 +236,7 @@ internal object VpnSwitcher {
                 refreshTile(ctx)
                 ModuleLog.append(
                     ctx,
-                    "takeover start, original always_on=${Settings.Secure.getString(cr, KEY_ORIGINAL_APP)}"
+                    "takeover start, original always_on=${Settings.Secure.getString(cr, KEY_ALWAYS_ON_APP)}"
                 )
             }
 
