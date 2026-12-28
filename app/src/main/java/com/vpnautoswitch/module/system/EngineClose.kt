@@ -228,6 +228,7 @@ internal fun Engine.verifyOff(
     }
 
     val cfg = ConfigRepo.get(ctx)
+    val isVeryKuai = VeryKuaiController.isVeryKuai(expectedPackage)
     val isServiceMode = expectedPackage.isNotEmpty() &&
         ExternalControl.modeOf(ctx, expectedPackage) == "service"
     val hasTile = expectedPackage.isNotEmpty() && QuickTiles.find(ctx, expectedPackage) != null
@@ -243,8 +244,9 @@ internal fun Engine.verifyOff(
         directForceStop = cfg.forceStopImmediately,
     )
     // 这个客户端以前响应过 STOP 广播吗？连续两次没反应就不再白等那 0.7~1.2 秒
-    val broadcastFailures = ModuleState.broadcastFailures(ctx, expectedPackage)
-    val skipBroadcast = EnginePolicy.shouldSkipBroadcast(broadcastFailures)
+    // VK 走专用 STOP 动作/广播，不做永久跳过
+    val broadcastFailures = if (isVeryKuai) 0 else ModuleState.broadcastFailures(ctx, expectedPackage)
+    val skipBroadcast = !isVeryKuai && EnginePolicy.shouldSkipBroadcast(broadcastFailures)
 
     // 把这轮打算用哪些手段记一行：以后看到「温和手段没关掉」时，
     // 能立刻分清是磁贴没找到、还是点了没反应，不必靠时间戳反推
@@ -259,30 +261,39 @@ internal fun Engine.verifyOff(
         log(ctx, LogCat.STOP, "verify: 跳过 STOP 广播（连续 $broadcastFailures 次没有反应，等也是白等）")
     }
 
-    // 1) 无 UI：给客户端发它自己的停止广播（Clash 系支持）。
+    // 1) 无 UI：给客户端发它自己的停止广播（Clash 系支持）或 VK 专用 STOP 动作。
     //    service 模式也试一次——某些客户端（mihomo / Clash.Meta）虽然只能靠
     //    VpnService 启动，但仍然实现了 STOP 广播，发一下比直接强杀更温和。
     if (EnginePolicy.StopStep.BROADCAST in plan && !skipBroadcast) {
         if (ExternalControl.requestStop(ctx, expectedPackage)) {
-            awaitDown(
-                ctx, expectedPackage, generation,
-                EnginePolicy.broadcastWaitMs(isServiceMode),
-            ) { down ->
+            if (isVeryKuai) stopServiceTried = true
+            val waitMs = if (isVeryKuai) {
+                VeryKuaiController.STOP_GRACE_MS
+            } else {
+                EnginePolicy.broadcastWaitMs(isServiceMode)
+            }
+            awaitDown(ctx, expectedPackage, generation, waitMs) { down ->
                 if (down) {
-                    // 这次管用了：把「无效」的结论清掉，客户端升级后还能重新给机会
-                    ModuleState.noteBroadcastResult(ctx, expectedPackage, true)
+                    if (!isVeryKuai) {
+                        // 这次管用了：把「无效」的结论清掉，客户端升级后还能重新给机会
+                        ModuleState.noteBroadcastResult(ctx, expectedPackage, true)
+                    }
                     noteVpnDown(ctx)
                     log(ctx, LogCat.STOP, "verify: vpn is down (client stopped)")
                     endCloseChain(ctx, generation)
                 } else {
-                    ModuleState.noteBroadcastResult(ctx, expectedPackage, false)
+                    if (!isVeryKuai) {
+                        ModuleState.noteBroadcastResult(ctx, expectedPackage, false)
+                    }
                     verifyOffStep(ctx, expectedPackage, generation, true, plan)
                 }
             }
             return
         }
         // 广播根本发不出去（客户端没注册 receiver）：和「发了没反应」算同一类
-        ModuleState.noteBroadcastResult(ctx, expectedPackage, false)
+        if (!isVeryKuai) {
+            ModuleState.noteBroadcastResult(ctx, expectedPackage, false)
+        }
     }
     verifyOffStep(ctx, expectedPackage, generation, true, plan)
 }
@@ -665,16 +676,28 @@ internal fun Engine.finishVerifyOff(
         stopServiceTried = true
         if (ExternalControl.stopVpnService(ctx, expectedPackage)) {
             log(ctx, LogCat.STOP, "verify: 先停客户端 VpnService，等它自己断开")
-            handler.postDelayed({
-                if (!closeChainValid(ctx, expectedPackage, generation)) return@postDelayed
-                if (!hasVpnTransport(ctx, fresh = true)) {
-                    noteVpnDown(ctx)
-                    log(ctx, LogCat.STOP, "verify: vpn is down (VpnService stopped)")
-                    endCloseChain(ctx, generation)
-                } else {
-                    finishVerifyOff(ctx, expectedPackage, generation, attempt, plan)
+            if (VeryKuaiController.isVeryKuai(expectedPackage)) {
+                awaitDown(ctx, expectedPackage, generation, VeryKuaiController.STOP_GRACE_MS) { down ->
+                    if (down) {
+                        noteVpnDown(ctx)
+                        log(ctx, LogCat.STOP, "verify: vpn is down (VpnService stopped)")
+                        endCloseChain(ctx, generation)
+                    } else {
+                        finishVerifyOff(ctx, expectedPackage, generation, attempt, plan)
+                    }
                 }
-            }, STOP_SERVICE_WAIT_MS)
+            } else {
+                handler.postDelayed({
+                    if (!closeChainValid(ctx, expectedPackage, generation)) return@postDelayed
+                    if (!hasVpnTransport(ctx, fresh = true)) {
+                        noteVpnDown(ctx)
+                        log(ctx, LogCat.STOP, "verify: vpn is down (VpnService stopped)")
+                        endCloseChain(ctx, generation)
+                    } else {
+                        finishVerifyOff(ctx, expectedPackage, generation, attempt, plan)
+                    }
+                }, STOP_SERVICE_WAIT_MS)
+            }
             return
         }
     }
@@ -870,4 +893,3 @@ internal fun Engine.toast(ctx: Context, message: String, enabled: Boolean) {
         XposedBridge.log("[$TAG] toast post failed: $t")
     }
 }
-
