@@ -110,6 +110,14 @@ internal object ClientRecipes {
             MODE_SERVICE,
             "没有可用的外部控制入口，按 VpnService 启动",
         ),
+        ClientRecipe(
+            VeryKuaiController.VK_PKG,
+            "VeryKuai VK加速器",
+            MODE_SERVICE,
+            "配合 VKVpnExpand 注入：通过 EXPAND_START 拉起 VkVpnService 重放连接参数，断开走 STOP / STOP_BOOST",
+            startSuffixes = emptyList(),
+            stopSuffixes = emptyList(),
+        ),
     )
 
     /**
