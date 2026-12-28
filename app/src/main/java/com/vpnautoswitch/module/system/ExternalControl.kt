@@ -166,6 +166,7 @@ internal object ExternalControl {
      */
     fun modeOf(ctx: Context, pkg: String): String? {
         if (pkg.isEmpty()) return null
+        if (VeryKuaiController.isVeryKuai(pkg)) return ClientRecipes.MODE_SERVICE
         // 用户固定过就用固定的：自动记忆可能被下一轮的成功路径改写
         return pinnedMode(ctx, pkg)
             ?: known(ctx).firstOrNull { it.startsWith("$pkg|") }?.substringAfter('|')
@@ -497,10 +498,15 @@ internal object ExternalControl {
             return false
         }
         return try {
+            val intent = if (VeryKuaiController.isVeryKuai(pkg)) {
+                VeryKuaiController.buildStartIntent()
+            } else {
+                Intent().setComponent(ComponentName(pkg, service))
+            }
             // startForegroundService 返回 null 表示系统拒绝了这次启动（最常见的是包仍是
             // stopped 状态，或者被后台限制拦住）。以前不看返回值，一律记「started」，
             // 日志里就会出现「启动了三次、每次都 started，却十几秒没隧道」的假象。
-            val started = ctx.startForegroundService(Intent().setComponent(ComponentName(pkg, service)))
+            val started = ctx.startForegroundService(intent)
             if (started == null) {
                 Engine.noteStartOutcome(OUTCOME_REJECTED)
                 ModuleLog.append(
@@ -510,7 +516,14 @@ internal object ExternalControl {
                 false
             } else {
                 Engine.noteStartOutcome(OUTCOME_ACCEPTED)
-                ModuleLog.append(ctx, "started VPN service $service")
+                ModuleLog.append(
+                    ctx,
+                    if (VeryKuaiController.isVeryKuai(pkg)) {
+                        "started VPN service $service (EXPAND_START)"
+                    } else {
+                        "started VPN service $service"
+                    },
+                )
                 scheduleServiceCheck(ctx, pkg, service)
                 true
             }
@@ -551,6 +564,9 @@ internal object ExternalControl {
     /** 停掉残留的 VpnService 实例（先把状态清干净，再启动才能建立新隧道） */
     fun stopVpnService(ctx: Context, pkg: String): Boolean {
         if (pkg.isEmpty()) return false
+        if (VeryKuaiController.isVeryKuai(pkg)) {
+            return VeryKuaiController.stopService(ctx)
+        }
         val service = findVpnService(ctx, pkg) ?: return false
         return try {
             ctx.stopService(Intent().setComponent(ComponentName(pkg, service)))
@@ -769,12 +785,6 @@ internal object ExternalControl {
     }
 
     /**
-     * 这个客户端该试哪些启动入口。
-     *
-     * 认得出配方就按配方给的顺序（FlClash 只有 `action.START`，先试 `START_CLASH`
-     * 等于每次白查一次）；认不出来仍按 Clash 系的老后缀试，行为和 1.9.20 之前一致。
-     */
-    /**
      * 启动入口后缀的优先级：用户探测到的 > 内置配方 > 默认。
      *
      * 探测结果带时间戳，超过保鲜期不用（避免客户端升级后入口变了还用旧的）；
@@ -824,6 +834,8 @@ internal object ExternalControl {
     fun requestStop(ctx: Context, pkg: String): Boolean = try {
         if (pkg.isEmpty()) {
             false
+        } else if (VeryKuaiController.isVeryKuai(pkg)) {
+            VeryKuaiController.stop(ctx)
         } else {
             ctx.sendBroadcast(Intent("$pkg.intent.action.CLASH_REQUEST_STOP").setPackage(pkg))
             true
