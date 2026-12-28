@@ -115,8 +115,6 @@ internal object ClientRecipes {
             "VeryKuai VK加速器",
             MODE_SERVICE,
             "配合 VKVpnExpand 注入：通过 EXPAND_START 拉起 VkVpnService 重放连接参数，断开走 STOP / STOP_BOOST",
-            startSuffixes = emptyList(),
-            stopSuffixes = emptyList(),
         ),
     )
 
